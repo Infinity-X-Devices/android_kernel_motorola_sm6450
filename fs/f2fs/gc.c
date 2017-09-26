@@ -8,6 +8,7 @@
 #include <linux/fs.h>
 #include <linux/module.h>
 #include <linux/init.h>
+#include <linux/ioprio.h>
 #include <linux/f2fs_fs.h>
 #include <linux/kthread.h>
 #include <linux/delay.h>
@@ -237,6 +238,8 @@ int f2fs_start_gc_thread(struct f2fs_sb_info *sbi)
 
 	set_user_nice(gc_th->f2fs_gc_task,
 			PRIO_TO_NICE(sbi->critical_task_priority));
+	set_task_ioprio(gc_th->f2fs_gc_task,
+			IOPRIO_PRIO_VALUE(IOPRIO_CLASS_IDLE, 0));
 	return 0;
 }
 
