@@ -279,7 +279,8 @@ static void reschedule_output_poll_work(struct drm_device *dev)
 		 */
 		delay = HZ;
 
-	schedule_delayed_work(&dev->mode_config.output_poll_work, delay);
+	queue_delayed_work(system_power_efficient_wq,
+			   &dev->mode_config.output_poll_work, delay);
 }
 
 /**
@@ -624,7 +625,7 @@ retry:
 		 */
 		dev->mode_config.delayed_event = true;
 		if (dev->mode_config.poll_enabled)
-			mod_delayed_work(system_wq,
+			mod_delayed_work(system_power_efficient_wq,
 					 &dev->mode_config.output_poll_work,
 					 0);
 	}
