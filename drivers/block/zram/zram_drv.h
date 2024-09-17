@@ -110,6 +110,8 @@ struct zram {
 	struct gendisk *disk;
 	/* Prevent concurrent execution of device init */
 	struct rw_semaphore init_lock;
+	/* Serialize writeback and recompression under init_lock. */
+	struct mutex pp_lock;
 	/*
 	 * the number of pages zram can consume for storing compressed data
 	 */

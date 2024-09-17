@@ -627,7 +627,7 @@ static ssize_t writeback_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t len)
 {
 	struct zram *zram = dev_to_zram(dev);
-	unsigned long nr_pages = zram->disksize >> PAGE_SHIFT;
+	unsigned long nr_pages;
 	unsigned long index = 0;
 	struct bio bio;
 	struct bio_vec bio_vec;
@@ -648,11 +648,9 @@ static ssize_t writeback_store(struct device *dev,
 		if (strncmp(buf, PAGE_WB_SIG, sizeof(PAGE_WB_SIG) - 1))
 			return -EINVAL;
 
-		if (kstrtol(buf + sizeof(PAGE_WB_SIG) - 1, 10, &index) ||
-				index >= nr_pages)
+		if (kstrtol(buf + sizeof(PAGE_WB_SIG) - 1, 10, &index))
 			return -EINVAL;
 
-		nr_pages = 1;
 		mode = PAGE_WRITEBACK;
 	}
 
@@ -667,10 +665,24 @@ static ssize_t writeback_store(struct device *dev,
 		goto release_init_lock;
 	}
 
+	nr_pages = zram->disksize >> PAGE_SHIFT;
+	if (mode == PAGE_WRITEBACK) {
+		if (index >= nr_pages) {
+			ret = -EINVAL;
+			goto release_init_lock;
+		}
+		nr_pages = 1;
+	}
+
+	if (!mutex_trylock(&zram->pp_lock)) {
+		ret = -EAGAIN;
+		goto release_init_lock;
+	}
+
 	page = alloc_page(GFP_KERNEL);
 	if (!page) {
 		ret = -ENOMEM;
-		goto release_init_lock;
+		goto release_pp_lock;
 	}
 
 	for (; nr_pages != 0; index++, nr_pages--) {
@@ -787,6 +799,8 @@ next:
 	if (blk_idx)
 		free_block_bdev(zram, blk_idx);
 	__free_page(page);
+release_pp_lock:
+	mutex_unlock(&zram->pp_lock);
 release_init_lock:
 	up_read(&zram->init_lock);
 
@@ -1751,7 +1765,7 @@ static ssize_t recompress_store(struct device *dev,
 {
 	u32 prio = ZRAM_SECONDARY_COMP, prio_max = ZRAM_MAX_COMPS;
 	struct zram *zram = dev_to_zram(dev);
-	unsigned long nr_pages = zram->disksize >> PAGE_SHIFT;
+	unsigned long nr_pages;
 	char *args, *param, *val, *algo = NULL;
 	u64 num_recomp_pages = ULLONG_MAX;
 	u32 mode = 0, threshold = 0;
@@ -1833,10 +1847,16 @@ static ssize_t recompress_store(struct device *dev,
 		}
 	}
 
+	nr_pages = zram->disksize >> PAGE_SHIFT;
+	if (!mutex_trylock(&zram->pp_lock)) {
+		ret = -EAGAIN;
+		goto release_init_lock;
+	}
+
 	page = alloc_page(GFP_KERNEL);
 	if (!page) {
 		ret = -ENOMEM;
-		goto release_init_lock;
+		goto release_pp_lock;
 	}
 
 	ret = len;
@@ -1879,6 +1899,8 @@ next:
 
 	__free_page(page);
 
+release_pp_lock:
+	mutex_unlock(&zram->pp_lock);
 release_init_lock:
 	up_read(&zram->init_lock);
 	return ret;
@@ -2251,6 +2273,7 @@ static int zram_add(void)
 	device_id = ret;
 
 	init_rwsem(&zram->init_lock);
+	mutex_init(&zram->pp_lock);
 #ifdef CONFIG_ZRAM_WRITEBACK
 	spin_lock_init(&zram->wb_limit_lock);
 #endif
