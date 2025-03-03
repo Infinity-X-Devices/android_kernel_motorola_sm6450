@@ -1621,6 +1621,11 @@ static int zram_recompress(struct zram *zram, u32 index, struct page *page,
 	if (comp_len_old < threshold)
 		return 0;
 
+	/* Skip decompression if every candidate priority was already tried. */
+	prio = max(prio, zram_get_priority(zram, index) + 1);
+	if (prio >= prio_max)
+		return 0;
+
 	ret = zram_read_from_zspool(zram, page, index);
 	if (ret)
 		return ret;
@@ -1639,13 +1644,6 @@ static int zram_recompress(struct zram *zram, u32 index, struct page *page,
 	 */
 	for (; prio < prio_max; prio++) {
 		if (!zram->comps[prio])
-			continue;
-
-		/*
-		 * Skip if the object is already re-compressed with a higher
-		 * priority algorithm (or same algorithm).
-		 */
-		if (prio <= zram_get_priority(zram, index))
 			continue;
 
 		num_recomps++;
