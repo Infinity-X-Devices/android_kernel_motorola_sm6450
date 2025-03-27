@@ -629,6 +629,7 @@ static ssize_t writeback_store(struct device *dev,
 	struct zram *zram = dev_to_zram(dev);
 	unsigned long nr_pages;
 	unsigned long index = 0;
+	const char *type = buf;
 	struct bio bio;
 	struct bio_vec bio_vec;
 	struct page *page;
@@ -636,13 +637,16 @@ static ssize_t writeback_store(struct device *dev,
 	int mode, err;
 	unsigned long blk_idx = 0;
 
-	if (sysfs_streq(buf, "idle"))
+	if (str_has_prefix(buf, "type="))
+		type += sizeof("type=") - 1;
+
+	if (sysfs_streq(type, "idle"))
 		mode = IDLE_WRITEBACK;
-	else if (sysfs_streq(buf, "huge"))
+	else if (sysfs_streq(type, "huge"))
 		mode = HUGE_WRITEBACK;
-	else if (sysfs_streq(buf, "huge_idle"))
+	else if (sysfs_streq(type, "huge_idle"))
 		mode = IDLE_WRITEBACK | HUGE_WRITEBACK;
-	else if (sysfs_streq(buf, "incompressible"))
+	else if (sysfs_streq(type, "incompressible"))
 		mode = INCOMPRESSIBLE_WRITEBACK;
 	else {
 		if (strncmp(buf, PAGE_WB_SIG, sizeof(PAGE_WB_SIG) - 1))
