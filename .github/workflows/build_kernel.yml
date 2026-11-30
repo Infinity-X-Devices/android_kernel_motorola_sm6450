@@ -27,13 +27,13 @@ on:
         default: '300'
         required: true
       lto:
-        description: 'Clang LTO Mode'
+        description: 'Clang LTO Mode (none matches ROM modules)'
         type: choice
         options:
+          - none
           - thin
           - full
-          - none
-        default: thin
+        default: none
         required: true
       changelog:
         description: 'Build Changelog'
@@ -180,7 +180,7 @@ jobs:
           BUILD_TYPE: ${{ inputs.build_type || 'TEST' }}
           KERNEL_VER_TAG: ${{ inputs.version || 'v1.0' }}
           HZ_VAL: ${{ inputs.hz || '300' }}
-          LTO_VAL: ${{ inputs.lto || 'thin' }}
+          LTO_VAL: ${{ inputs.lto || 'none' }}
           CHANGELOG: ${{ inputs.changelog || 'Routine HelloMoto-17 perf build' }}
         run: |
           set -o pipefail
@@ -247,7 +247,11 @@ jobs:
           tg_post_msg "<code>📝 Generating Defconfig...</code>"
           START_TIME=$(date +%s)
 
-          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            gki_defconfig \
+            vendor/parrot_perf.config \
+            vendor/ext_config/moto-parrot.config \
+            vendor/ext_config/moto-parrot-mumba.config
 
           # Apply selected HZ override
           scripts/config --file out/.config \
