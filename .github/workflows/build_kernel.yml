@@ -172,6 +172,18 @@ jobs:
               "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument" > /dev/null
           }
 
+          tg_set_chat_lock() {
+            [ "$TG_ENABLED" -eq 1 ] || return 0
+            local allow="$1"
+            curl -s -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/setChatPermissions" \
+              -H "Content-Type: application/json" \
+              -d "{\"chat_id\":\"${TG_CHAT_ID}\",\"permissions\":{\"can_send_messages\":${allow},\"can_send_audios\":${allow},\"can_send_documents\":${allow},\"can_send_photos\":${allow},\"can_send_videos\":${allow},\"can_send_video_notes\":${allow},\"can_send_voice_notes\":${allow},\"can_send_polls\":${allow},\"can_send_other_messages\":${allow},\"can_add_web_page_previews\":${allow}}}" > /dev/null || true
+          }
+
+          # Lock chat during build and guarantee unlock on exit (success or failure)
+          tg_set_chat_lock false
+          trap 'tg_set_chat_lock true' EXIT
+
           # Send Triggered Banner
           TRIGGER_MSG=$(printf '%s\n' \
             "<b>🚀 HelloMoto-17 Kernel Build Triggered</b>" \
