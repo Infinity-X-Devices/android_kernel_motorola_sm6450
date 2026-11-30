@@ -55,6 +55,44 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
+      - name: Lock Chat & Announce Build Triggered
+        env:
+          BUILD_TYPE: ${{ inputs.build_type || 'TEST' }}
+          KERNEL_VER_TAG: ${{ inputs.version || 'v1.0' }}
+        run: |
+          if [ -n "$TG_BOT_TOKEN" ] && [ -n "$TG_CHAT_ID" ]; then
+            curl -s -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/setChatPermissions" \
+              -H "Content-Type: application/json" \
+              -d "{\"chat_id\":\"${TG_CHAT_ID}\",\"permissions\":{\"can_send_messages\":false,\"can_send_audios\":false,\"can_send_documents\":false,\"can_send_photos\":false,\"can_send_videos\":false,\"can_send_video_notes\":false,\"can_send_voice_notes\":false,\"can_send_polls\":false,\"can_send_other_messages\":false,\"can_add_web_page_previews\":false}}" > /dev/null || true
+
+            CORES=$(nproc --all)
+            OS_INFO=$(grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '"')
+            TIME_IST=$(TZ="Asia/Kolkata" date "+%a %b %d %r IST")
+            KERNEL_NAME="HelloMoto-17-${KERNEL_VER_TAG}-sm6450"
+
+            TRIGGER_MSG=$(printf '%s\n' \
+              "<b>HelloMoto Kernel Build Triggered</b>" \
+              "<b>============================</b>" \
+              "<b>Kernel : </b><code>${KERNEL_NAME}</code>" \
+              "<b>Machine : </b><code>${OS_INFO}</code>" \
+              "<b>Cores : </b><code>${CORES}</code>" \
+              "<b>Time : </b><code>${TIME_IST}</code>")
+
+            curl -s -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+              -d chat_id="$TG_CHAT_ID" \
+              -d disable_web_page_preview=true \
+              -d parse_mode=HTML \
+              --data-urlencode "text=$TRIGGER_MSG" > /dev/null || true
+
+            CLONE_RESP=$(curl -s -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+              -d chat_id="$TG_CHAT_ID" \
+              -d disable_web_page_preview=true \
+              -d parse_mode=HTML \
+              --data-urlencode "text=<code>🧬 Cloning HelloMoto-17 Kernel source...</code>")
+            CLONE_MSG_ID=$(echo "$CLONE_RESP" | jq -r '.result.message_id // empty')
+            echo "CLONE_MSG_ID=${CLONE_MSG_ID}" >> "$GITHUB_ENV"
+          fi
+
       - name: Maximize Build Disk Space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
@@ -65,6 +103,17 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 1
+
+      - name: Notify Source Cloned
+        run: |
+          if [ -n "$TG_BOT_TOKEN" ] && [ -n "$TG_CHAT_ID" ] && [ -n "$CLONE_MSG_ID" ]; then
+            curl -s -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/editMessageText" \
+              -d chat_id="$TG_CHAT_ID" \
+              -d message_id="$CLONE_MSG_ID" \
+              -d disable_web_page_preview=true \
+              -d parse_mode=HTML \
+              --data-urlencode "text=<code>🧬 Cloned HelloMoto-17 Kernel source ✅</code>" > /dev/null || true
+          fi
 
       - name: Install Build Dependencies
         run: |
@@ -91,20 +140,38 @@ jobs:
           ccache -o compiler_check=${{ env.CCACHE_COMPILERCHECK }}
           ccache -o sloppiness=${{ env.CCACHE_SLOPPINESS }}
 
-      - name: Setup Clang Toolchain (AOSP GKI)
+      - name: Setup Clang Toolchain (AOSP GKI Mirror)
         run: |
-          CLANG_VER="clang-r547379"
+          CLANG_MSG_ID=""
+          if [ -n "$TG_BOT_TOKEN" ] && [ -n "$TG_CHAT_ID" ]; then
+            CLANG_RESP=$(curl -s -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+              -d chat_id="$TG_CHAT_ID" \
+              -d disable_web_page_preview=true \
+              -d parse_mode=HTML \
+              --data-urlencode "text=<code>🛠️ Downloading Clang (r547379)...</code>")
+            CLANG_MSG_ID=$(echo "$CLANG_RESP" | jq -r '.result.message_id // empty')
+          fi
+
           mkdir -p "$HOME/toolchain/clang"
-          curl -LSs "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main-kernel/${CLANG_VER}.tar.gz" -o /tmp/clang.tar.gz
+          curl -LSs --retry 3 "https://github.com/lostsignal-502/AnyKernel3/releases/download/toolchain-clang-r547379/clang-r547379.tar.gz" -o /tmp/clang.tar.gz
           tar -xzf /tmp/clang.tar.gz -C "$HOME/toolchain/clang"
           rm -f /tmp/clang.tar.gz
-          "$HOME/toolchain/clang/bin/clang" --version | head -n 1
+          CLANG_VER=$("$HOME/toolchain/clang/bin/clang" --version | head -n 1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+          echo "Using Clang $CLANG_VER"
 
-      - name: Setup AnyKernel3
+          if [ -n "$TG_BOT_TOKEN" ] && [ -n "$TG_CHAT_ID" ] && [ -n "$CLANG_MSG_ID" ]; then
+            curl -s -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/editMessageText" \
+              -d chat_id="$TG_CHAT_ID" \
+              -d message_id="$CLANG_MSG_ID" \
+              -d disable_web_page_preview=true \
+              -d parse_mode=HTML \
+              --data-urlencode "text=<code>🛠️ Cloned Clang (${CLANG_VER}) ✅</code>" > /dev/null || true
+          fi
+
+      - name: Setup AnyKernel3 (HelloMoto Fork)
         run: |
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git "$HOME/AnyKernel3"
+          git clone --depth=1 https://github.com/lostsignal-502/AnyKernel3.git "$HOME/AnyKernel3"
           rm -rf "$HOME/AnyKernel3/.git"
-          cp packaging/anykernel.sh "$HOME/AnyKernel3/anykernel.sh"
           chmod +x "$HOME/AnyKernel3/anykernel.sh"
 
       - name: Build Kernel Image and Notify Telegram
@@ -177,31 +244,6 @@ jobs:
               "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument" > /dev/null
           }
 
-          tg_set_chat_lock() {
-            [ "$TG_ENABLED" -eq 1 ] || return 0
-            local allow="$1"
-            curl -s -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/setChatPermissions" \
-              -H "Content-Type: application/json" \
-              -d "{\"chat_id\":\"${TG_CHAT_ID}\",\"permissions\":{\"can_send_messages\":${allow},\"can_send_audios\":${allow},\"can_send_documents\":${allow},\"can_send_photos\":${allow},\"can_send_videos\":${allow},\"can_send_video_notes\":${allow},\"can_send_voice_notes\":${allow},\"can_send_polls\":${allow},\"can_send_other_messages\":${allow},\"can_add_web_page_previews\":${allow}}}" > /dev/null || true
-          }
-
-          # Lock chat during build and guarantee unlock on exit (success or failure)
-          tg_set_chat_lock false
-          trap 'tg_set_chat_lock true' EXIT
-
-          # Send Triggered Banner
-          TRIGGER_MSG=$(printf '%s\n' \
-            "<b>HelloMoto Kernel Build Triggered</b>" \
-            "<b>============================</b>" \
-            "<b>Kernel : </b><code>${KERNEL_NAME}</code>" \
-            "<b>Machine : </b><code>${OS_INFO}</code>" \
-            "<b>Cores : </b><code>${CORES}</code>" \
-            "<b>Time : </b><code>${TIME_IST}</code>")
-          tg_post_msg "$TRIGGER_MSG"
-
-          tg_post_msg "<code>🧬 Cloned HelloMoto-17 Kernel source ✅</code>"
-          tg_post_msg "<code>🛠️ Cloned Clang (${CLANG_VER}) ✅</code>"
-
           tg_post_msg "<code>📝 Generating Defconfig...</code>"
           START_TIME=$(date +%s)
 
@@ -257,6 +299,15 @@ jobs:
           tg_edit_msg "<code>⚙️ HelloMoto-17 ${KERNEL_VER_TAG} compiled ✅</code>"
           tg_edit_msg "<code>📦 Creating flashable zip...</code>"
 
+          KSU_TAG=$(curl -s "https://api.github.com/repos/Baka-SU/BakaSU/releases?per_page=1" | jq -r '.[0].tag_name // "main"')
+          sed -i "s|^version.string=.*|version.string=${KERNEL_VER_TAG} (${BUILD_TYPE})|" "$HOME/AnyKernel3/anykernel.sh"
+          sed -i "s|^kernel.version=.*|kernel.version=${UTS_RELEASE}|" "$HOME/AnyKernel3/anykernel.sh"
+          sed -i "s|^clang.version=.*|clang.version=AOSP Clang ${CLANG_VER}|" "$HOME/AnyKernel3/anykernel.sh"
+          sed -i "s|^ksu.version=.*|ksu.version=${KSU_TAG}|" "$HOME/AnyKernel3/anykernel.sh"
+          sed -i "s|^susfs.version=.*|susfs.version=${SUSFS_VER}|" "$HOME/AnyKernel3/anykernel.sh"
+          sed -i "s|^perf.string=.*|perf.string=${HZ_VAL}Hz / LTO=${LTO_VAL} / BBR+FQ|" "$HOME/AnyKernel3/anykernel.sh"
+          sed -i "s|^date.string=.*|date.string=${BUILD_DATE}|" "$HOME/AnyKernel3/anykernel.sh"
+
           cp "$IMAGE_PATH" "$HOME/AnyKernel3/Image"
           ZIP_NAME="${KERNEL_NAME}-${BUILD_TYPE}-${HZ_VAL}Hz-${STAMP}.zip"
           (cd "$HOME/AnyKernel3" && zip -r9 "$GITHUB_WORKSPACE/$ZIP_NAME" . -x "*.git*" "README.md" "*placeholder")
@@ -306,3 +357,12 @@ jobs:
           name: HelloMoto-17-${{ inputs.version || 'v1.0' }}-${{ inputs.build_type || 'TEST' }}
           path: release_out/*.zip
           retention-days: 14
+
+      - name: Unlock Telegram Chat
+        if: always()
+        run: |
+          if [ -n "$TG_BOT_TOKEN" ] && [ -n "$TG_CHAT_ID" ]; then
+            curl -s -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/setChatPermissions" \
+              -H "Content-Type: application/json" \
+              -d "{\"chat_id\":\"${TG_CHAT_ID}\",\"permissions\":{\"can_send_messages\":true,\"can_send_audios\":true,\"can_send_documents\":true,\"can_send_photos\":true,\"can_send_videos\":true,\"can_send_video_notes\":true,\"can_send_voice_notes\":true,\"can_send_polls\":true,\"can_send_other_messages\":true,\"can_add_web_page_previews\":false}}" > /dev/null || true
+          fi
