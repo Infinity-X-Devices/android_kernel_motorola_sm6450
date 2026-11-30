@@ -177,6 +177,7 @@ jobs:
       - name: Build Kernel Image and Notify Telegram
         id: build
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BUILD_TYPE: ${{ inputs.build_type || 'TEST' }}
           KERNEL_VER_TAG: ${{ inputs.version || 'v1.0' }}
           HZ_VAL: ${{ inputs.hz || '300' }}
@@ -303,7 +304,8 @@ jobs:
           tg_edit_msg "<code>⚙️ HelloMoto-17 ${KERNEL_VER_TAG} compiled ✅</code>"
           tg_edit_msg "<code>📦 Creating flashable zip...</code>"
 
-          KSU_TAG=$(curl -s "https://api.github.com/repos/Baka-SU/BakaSU/releases?per_page=1" | jq -r '.[0].tag_name // "main"')
+          BAKASU_JSON=$(curl -s -H "Authorization: Bearer ${GITHUB_TOKEN}" "https://api.github.com/repos/Baka-SU/BakaSU/releases?per_page=1" || echo "[]")
+          KSU_TAG=$(echo "$BAKASU_JSON" | jq -r 'if type == "array" and length > 0 then .[0].tag_name // "main" else "main" end' 2>/dev/null || echo "main")
           sed -i "s|^version.string=.*|version.string=${KERNEL_VER_TAG} (${BUILD_TYPE})|" "$HOME/AnyKernel3/anykernel.sh"
           sed -i "s|^kernel.version=.*|kernel.version=${UTS_RELEASE}|" "$HOME/AnyKernel3/anykernel.sh"
           sed -i "s|^clang.version=.*|clang.version=AOSP Clang ${CLANG_VER}|" "$HOME/AnyKernel3/anykernel.sh"
@@ -336,7 +338,7 @@ jobs:
           tg_post_msg "$CHANGELOG_MSG"
 
           # Download and upload latest BakaSU Manager APK (arm64-v8a)
-          APK_URL=$(curl -s "https://api.github.com/repos/Baka-SU/BakaSU/releases?per_page=1" | jq -r '.[0].assets[] | select(.name | test("arm64-v8a.*\\.apk$")) | .browser_download_url' | head -n 1)
+          APK_URL=$(echo "$BAKASU_JSON" | jq -r 'if type == "array" and length > 0 then (.[0].assets[]? | select(.name | test("arm64-v8a.*\\.apk$")) | .browser_download_url) else empty end' 2>/dev/null | head -n 1 || true)
           if [ -n "$APK_URL" ] && [ "$APK_URL" != "null" ]; then
             APK_NAME=$(basename "$APK_URL")
             tg_edit_msg "<code>🧑‍💼 Downloading BakaSU manager...</code>"
