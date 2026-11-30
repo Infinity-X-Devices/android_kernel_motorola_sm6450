@@ -1,0 +1,288 @@
+name: HelloMoto-17 GKI Kernel CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Build Type'
+        type: choice
+        options:
+          - TEST
+          - RELEASE
+        default: TEST
+        required: true
+      version:
+        description: 'Kernel Version Tag (e.g. v1.0)'
+        type: string
+        default: 'v1.0'
+        required: true
+      hz:
+        description: 'Timer Frequency (Hz)'
+        type: choice
+        options:
+          - '300'
+          - '250'
+          - '500'
+          - '1000'
+        default: '300'
+        required: true
+      lto:
+        description: 'Clang LTO Mode'
+        type: choice
+        options:
+          - thin
+          - full
+          - none
+        default: thin
+        required: true
+      changelog:
+        description: 'Build Changelog'
+        type: string
+        default: 'Routine HelloMoto-17 perf build'
+        required: false
+
+env:
+  TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+  TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+  CCACHE_DIR: /home/runner/.ccache
+  CCACHE_MAXSIZE: 6G
+  CCACHE_COMPILERCHECK: content
+  CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+
+jobs:
+  build:
+    name: Build HelloMoto-17 Kernel (GKI 6.6)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Maximize Build Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Checkout Kernel Source (with BakaSU Submodule)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache cpio curl flex git jq \
+            libelf-dev libncurses-dev libssl-dev lz4 python3 \
+            rsync tar unzip wget zip zstd
+
+      - name: Setup ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-hellomoto-${{ inputs.lto || 'thin' }}-${{ inputs.hz || '300' }}-${{ github.sha }}
+          restore-keys: |
+            ccache-hellomoto-${{ inputs.lto || 'thin' }}-${{ inputs.hz || '300' }}-
+            ccache-hellomoto-${{ inputs.lto || 'thin' }}-
+            ccache-hellomoto-
+
+      - name: Initialize ccache
+        run: |
+          ccache -z
+          ccache -M ${{ env.CCACHE_MAXSIZE }}
+          ccache -o compiler_check=${{ env.CCACHE_COMPILERCHECK }}
+          ccache -o sloppiness=${{ env.CCACHE_SLOPPINESS }}
+
+      - name: Setup Clang Toolchain
+        run: |
+          mkdir -p "$HOME/toolchain"
+          git clone --depth=1 https://github.com/ZyCromerZ/Clang.git -b main "$HOME/toolchain/clang"
+          "$HOME/toolchain/clang/bin/clang" --version | head -n 1
+
+      - name: Setup AnyKernel3
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git "$HOME/AnyKernel3"
+          rm -rf "$HOME/AnyKernel3/.git"
+          cp packaging/anykernel.sh "$HOME/AnyKernel3/anykernel.sh"
+          chmod +x "$HOME/AnyKernel3/anykernel.sh"
+
+      - name: Build Kernel Image and Notify Telegram
+        id: build
+        env:
+          BUILD_TYPE: ${{ inputs.build_type || 'TEST' }}
+          KERNEL_VER_TAG: ${{ inputs.version || 'v1.0' }}
+          HZ_VAL: ${{ inputs.hz || '300' }}
+          LTO_VAL: ${{ inputs.lto || 'thin' }}
+          CHANGELOG: ${{ inputs.changelog || 'Routine HelloMoto-17 perf build' }}
+        run: |
+          set -o pipefail
+          export PATH="$HOME/toolchain/clang/bin:/usr/lib/ccache:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+          export KBUILD_BUILD_USER="HelloMoto"
+          export KBUILD_BUILD_HOST="GitHub-CI"
+
+          CORES=$(nproc --all)
+          BUILD_DATE=$(TZ="Asia/Kolkata" date "+%d-%m-%Y %H:%M IST")
+          STAMP=$(date "+%Y%m%d-%H%M")
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          CLANG_VER=$("$HOME/toolchain/clang/bin/clang" --version | head -n 1)
+          KVER=$(make -s kernelversion)
+          SUSFS_VER=$(grep -E '^#define SUSFS_VERSION' include/linux/susfs.h | awk '{print $3}' | tr -d '"')
+
+          TG_ENABLED=0
+          if [ -n "$TG_BOT_TOKEN" ] && [ -n "$TG_CHAT_ID" ]; then
+            TG_ENABLED=1
+          fi
+
+          LAST_MSG_ID=""
+          tg_post_msg() {
+            [ "$TG_ENABLED" -eq 1 ] || return 0
+            local resp
+            resp=$(curl -s -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+              -d chat_id="$TG_CHAT_ID" \
+              -d disable_web_page_preview=true \
+              -d parse_mode=HTML \
+              --data-urlencode "text=$1")
+            LAST_MSG_ID=$(echo "$resp" | jq -r '.result.message_id // empty')
+          }
+
+          tg_edit_msg() {
+            [ "$TG_ENABLED" -eq 1 ] || return 0
+            [ -n "$LAST_MSG_ID" ] || return 0
+            curl -s -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/editMessageText" \
+              -d chat_id="$TG_CHAT_ID" \
+              -d message_id="$LAST_MSG_ID" \
+              -d disable_web_page_preview=true \
+              -d parse_mode=HTML \
+              --data-urlencode "text=$1" > /dev/null
+          }
+
+          tg_post_file() {
+            [ "$TG_ENABLED" -eq 1 ] || return 0
+            local file="$1"
+            local caption="$2"
+            curl -s -F document=@"$file" \
+              -F chat_id="$TG_CHAT_ID" \
+              -F parse_mode=HTML \
+              -F "caption=$caption" \
+              "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument" > /dev/null
+          }
+
+          # Send Triggered Banner
+          TRIGGER_MSG=$(printf '%s\n' \
+            "<b>🚀 HelloMoto-17 Kernel Build Triggered</b>" \
+            "<b>============================</b>" \
+            "<b>Type:</b> <code>${BUILD_TYPE}</code> | <b>Version:</b> <code>${KERNEL_VER_TAG}</code>" \
+            "<b>Kernel:</b> <code>${KVER}-HelloMoto</code>" \
+            "<b>Branch:</b> <code>${GITHUB_REF_NAME}</code>" \
+            "<b>Features:</b> <code>BakaSU + SUSFS ${SUSFS_VER} + Droidspaces</code>" \
+            "<b>Perf:</b> <code>${HZ_VAL}Hz | LTO=${LTO_VAL} | BBR+FQ</code>" \
+            "<b>Toolchain:</b> <code>${CLANG_VER}</code>" \
+            "<b>Cores:</b> <code>${CORES}</code> | <b>Time:</b> <code>${BUILD_DATE}</code>" \
+            "<b>Changelog:</b> <code>${CHANGELOG}</code>" \
+            "<a href=\"${RUN_URL}\">🔗 View Workflow Run</a>")
+          tg_post_msg "$TRIGGER_MSG"
+
+          tg_post_msg "<code>📝 Generating gki_defconfig...</code>"
+          START_TIME=$(date +%s)
+
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
+
+          # Apply selected HZ override
+          scripts/config --file out/.config \
+            -d HZ_100 -d HZ_250 -d HZ_300 -d HZ_500 -d HZ_1000 \
+            -e "HZ_${HZ_VAL}" --set-val HZ "${HZ_VAL}"
+
+          # Apply selected LTO override
+          case "$LTO_VAL" in
+            thin)
+              scripts/config --file out/.config -d LTO_NONE -d LTO_CLANG_FULL -e LTO_CLANG_THIN
+              ;;
+            full)
+              scripts/config --file out/.config -d LTO_NONE -d LTO_CLANG_THIN -e LTO_CLANG_FULL
+              ;;
+            none)
+              scripts/config --file out/.config -d LTO_CLANG_THIN -d LTO_CLANG_FULL -e LTO_NONE
+              ;;
+          esac
+
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+
+          tg_edit_msg "<code>🏗️ Compiling HelloMoto-17 Kernel Image (no modules)...</code>"
+
+          if ! make -j"$CORES" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+              CC="ccache clang" \
+              KCFLAGS="-mtune=cortex-a78" \
+              LOCALVERSION="" \
+              Image 2>&1 | tee build.log; then
+            END_TIME=$(date +%s)
+            DIFF=$((END_TIME - START_TIME))
+            FAIL_MSG=$(printf '%s\n' \
+              "<b>❌ HelloMoto-17 Build Failed!</b> after $((DIFF / 60))m $((DIFF % 60))s" \
+              "<a href=\"${RUN_URL}\">🔗 View Logs</a>")
+            tg_edit_msg "$FAIL_MSG"
+            tail -n 200 build.log > error_tail.log
+            tg_post_file "error_tail.log" "❌ <b>HelloMoto-17 Build Error Log</b>"
+            exit 1
+          fi
+
+          IMAGE_PATH="out/arch/arm64/boot/Image"
+          if [ ! -f "$IMAGE_PATH" ]; then
+            tg_edit_msg "<b>❌ Kernel Image not found after build!</b>"
+            exit 1
+          fi
+
+          UTS_RELEASE=$(grep UTS_RELEASE out/include/generated/utsrelease.h | awk '{print $3}' | tr -d '"')
+          echo "Built kernel release: $UTS_RELEASE"
+
+          tg_edit_msg "<code>📦 Packaging AnyKernel3 flashable zip...</code>"
+          cp "$IMAGE_PATH" "$HOME/AnyKernel3/Image"
+          ZIP_NAME="HelloMoto-17-${KERNEL_VER_TAG}-${BUILD_TYPE}-${HZ_VAL}Hz-${STAMP}.zip"
+          (cd "$HOME/AnyKernel3" && zip -r9 "$GITHUB_WORKSPACE/$ZIP_NAME" . -x "*.git*" "README.md" "*placeholder")
+
+          mkdir -p release_out
+          cp "$ZIP_NAME" release_out/
+
+          END_TIME=$(date +%s)
+          DIFF=$((END_TIME - START_TIME))
+          MD5=$(md5sum "$ZIP_NAME" | awk '{print $1}')
+          SIZE=$(du -h "$ZIP_NAME" | awk '{print $1}')
+
+          DONE_MSG=$(printf '%s\n' \
+            "<b>✅ HelloMoto-17 Kernel Built!</b>" \
+            "<b>Release:</b> <code>${UTS_RELEASE}</code>" \
+            "<b>Duration:</b> <code>$((DIFF / 60))m $((DIFF % 60))s</code>" \
+            "<b>Size:</b> <code>${SIZE}</code>" \
+            "<code>📤 Uploading flashable zip...</code>")
+          tg_edit_msg "$DONE_MSG"
+
+          ZIP_CAPTION=$(printf '%s\n' \
+            "✅ <b>HelloMoto-17 Kernel (${BUILD_TYPE})</b>" \
+            "<b>Version:</b> <code>${UTS_RELEASE}</code>" \
+            "<b>Features:</b> <code>BakaSU + SUSFS ${SUSFS_VER} + Droidspaces</code>" \
+            "<b>Perf:</b> <code>${HZ_VAL}Hz | LTO=${LTO_VAL} | BBR+FQ</code>" \
+            "<b>Build Time:</b> <code>$((DIFF / 60))m $((DIFF % 60))s</code>" \
+            "<b>MD5:</b> <code>${MD5}</code>" \
+            "<b>Changelog:</b> <code>${CHANGELOG}</code>")
+          tg_post_file "$ZIP_NAME" "$ZIP_CAPTION"
+
+          # Also download and upload latest BakaSU Manager APK (arm64-v8a)
+          APK_URL=$(curl -s "https://api.github.com/repos/Baka-SU/BakaSU/releases?per_page=1" | jq -r '.[0].assets[] | select(.name | test("arm64-v8a.*\\.apk$")) | .browser_download_url' | head -n 1)
+          if [ -n "$APK_URL" ] && [ "$APK_URL" != "null" ]; then
+            APK_NAME=$(basename "$APK_URL")
+            curl -LSs -o "$APK_NAME" "$APK_URL" && \
+              tg_post_file "$APK_NAME" "📱 <b>BakaSU Manager APK</b> (<code>${APK_NAME}</code>)" || true
+          fi
+
+      - name: Show ccache stats
+        if: always()
+        run: ccache -s || true
+
+      - name: Upload Kernel Artifact
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: HelloMoto-17-${{ inputs.version || 'v1.0' }}-${{ inputs.build_type || 'TEST' }}
+          path: release_out/*.zip
+          retention-days: 14
