@@ -126,12 +126,15 @@ jobs:
           export KBUILD_BUILD_HOST="GitHub-CI"
 
           CORES=$(nproc --all)
-          BUILD_DATE=$(TZ="Asia/Kolkata" date "+%d-%m-%Y %H:%M IST")
-          STAMP=$(date "+%Y%m%d-%H%M")
+          OS_INFO=$(grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '"')
+          TIME_IST=$(TZ="Asia/Kolkata" date "+%a %b %d %r IST")
+          BUILD_DATE=$(TZ="Asia/Kolkata" date "+%d-%m-%Y")
+          STAMP=$(date "+%d%m%Y-%H%M")
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          CLANG_VER=$("$HOME/toolchain/clang/bin/clang" --version | head -n 1)
+          CLANG_VER=$("$HOME/toolchain/clang/bin/clang" --version | head -n 1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
           KVER=$(make -s kernelversion)
           SUSFS_VER=$(grep -E '^#define SUSFS_VERSION' include/linux/susfs.h | awk '{print $3}' | tr -d '"')
+          KERNEL_NAME="HelloMoto-17-${KERNEL_VER_TAG}-sm6450"
 
           TG_ENABLED=0
           if [ -n "$TG_BOT_TOKEN" ] && [ -n "$TG_CHAT_ID" ]; then
@@ -165,10 +168,12 @@ jobs:
             [ "$TG_ENABLED" -eq 1 ] || return 0
             local file="$1"
             local caption="$2"
+            local md5
+            md5=$(md5sum "$file" | awk '{print $1}')
             curl -s -F document=@"$file" \
               -F chat_id="$TG_CHAT_ID" \
               -F parse_mode=HTML \
-              -F "caption=$caption" \
+              -F "caption=${caption} | <b>MD5 Checksum : </b><code>${md5}</code>" \
               "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument" > /dev/null
           }
 
@@ -186,20 +191,18 @@ jobs:
 
           # Send Triggered Banner
           TRIGGER_MSG=$(printf '%s\n' \
-            "<b>🚀 HelloMoto-17 Kernel Build Triggered</b>" \
+            "<b>HelloMoto Kernel Build Triggered</b>" \
             "<b>============================</b>" \
-            "<b>Type:</b> <code>${BUILD_TYPE}</code> | <b>Version:</b> <code>${KERNEL_VER_TAG}</code>" \
-            "<b>Kernel:</b> <code>${KVER}-HelloMoto</code>" \
-            "<b>Branch:</b> <code>${GITHUB_REF_NAME}</code>" \
-            "<b>Features:</b> <code>BakaSU + SUSFS ${SUSFS_VER} + Droidspaces</code>" \
-            "<b>Perf:</b> <code>${HZ_VAL}Hz | LTO=${LTO_VAL} | BBR+FQ</code>" \
-            "<b>Toolchain:</b> <code>${CLANG_VER}</code>" \
-            "<b>Cores:</b> <code>${CORES}</code> | <b>Time:</b> <code>${BUILD_DATE}</code>" \
-            "<b>Changelog:</b> <code>${CHANGELOG}</code>" \
-            "<a href=\"${RUN_URL}\">🔗 View Workflow Run</a>")
+            "<b>Kernel : </b><code>${KERNEL_NAME}</code>" \
+            "<b>Machine : </b><code>${OS_INFO}</code>" \
+            "<b>Cores : </b><code>${CORES}</code>" \
+            "<b>Time : </b><code>${TIME_IST}</code>")
           tg_post_msg "$TRIGGER_MSG"
 
-          tg_post_msg "<code>📝 Generating gki_defconfig...</code>"
+          tg_post_msg "<code>🧬 Cloned HelloMoto-17 Kernel source ✅</code>"
+          tg_post_msg "<code>🛠️ Cloned Clang (${CLANG_VER}) ✅</code>"
+
+          tg_post_msg "<code>📝 Generating Defconfig...</code>"
           START_TIME=$(date +%s)
 
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
@@ -223,8 +226,8 @@ jobs:
           esac
 
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
-
-          tg_edit_msg "<code>🏗️ Compiling HelloMoto-17 Kernel Image (no modules)...</code>"
+          tg_edit_msg "<code>📝 Defconfig generated ✅</code>"
+          tg_edit_msg "<code>🏗️ Building kernel...</code>"
 
           if ! make -j"$CORES" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
               CC="ccache clang" \
@@ -234,7 +237,7 @@ jobs:
             END_TIME=$(date +%s)
             DIFF=$((END_TIME - START_TIME))
             FAIL_MSG=$(printf '%s\n' \
-              "<b>❌ HelloMoto-17 Build Failed!</b> after $((DIFF / 60))m $((DIFF % 60))s" \
+              "<b>❌ HelloMoto-17 Build Failed!</b> after $((DIFF / 60)) minute(s) and $((DIFF % 60)) second(s)" \
               "<a href=\"${RUN_URL}\">🔗 View Logs</a>")
             tg_edit_msg "$FAIL_MSG"
             tail -n 200 build.log > error_tail.log
@@ -251,9 +254,11 @@ jobs:
           UTS_RELEASE=$(grep UTS_RELEASE out/include/generated/utsrelease.h | awk '{print $3}' | tr -d '"')
           echo "Built kernel release: $UTS_RELEASE"
 
-          tg_edit_msg "<code>📦 Packaging AnyKernel3 flashable zip...</code>"
+          tg_edit_msg "<code>⚙️ HelloMoto-17 ${KERNEL_VER_TAG} compiled ✅</code>"
+          tg_edit_msg "<code>📦 Creating flashable zip...</code>"
+
           cp "$IMAGE_PATH" "$HOME/AnyKernel3/Image"
-          ZIP_NAME="HelloMoto-17-${KERNEL_VER_TAG}-${BUILD_TYPE}-${HZ_VAL}Hz-${STAMP}.zip"
+          ZIP_NAME="${KERNEL_NAME}-${BUILD_TYPE}-${HZ_VAL}Hz-${STAMP}.zip"
           (cd "$HOME/AnyKernel3" && zip -r9 "$GITHUB_WORKSPACE/$ZIP_NAME" . -x "*.git*" "README.md" "*placeholder")
 
           mkdir -p release_out
@@ -261,34 +266,34 @@ jobs:
 
           END_TIME=$(date +%s)
           DIFF=$((END_TIME - START_TIME))
-          MD5=$(md5sum "$ZIP_NAME" | awk '{print $1}')
-          SIZE=$(du -h "$ZIP_NAME" | awk '{print $1}')
 
-          DONE_MSG=$(printf '%s\n' \
-            "<b>✅ HelloMoto-17 Kernel Built!</b>" \
-            "<b>Release:</b> <code>${UTS_RELEASE}</code>" \
-            "<b>Duration:</b> <code>$((DIFF / 60))m $((DIFF % 60))s</code>" \
-            "<b>Size:</b> <code>${SIZE}</code>" \
-            "<code>📤 Uploading flashable zip...</code>")
-          tg_edit_msg "$DONE_MSG"
+          tg_edit_msg "<code>📦 Flashable zip created ✅</code>"
+          tg_edit_msg "<code>📤 [1/2] Uploading HelloMoto-17 flashable zip...</code>"
+          tg_post_file "$ZIP_NAME" "Build took : $((DIFF / 60)) minute(s) and $((DIFF % 60)) second(s)"
 
-          ZIP_CAPTION=$(printf '%s\n' \
-            "✅ <b>HelloMoto-17 Kernel (${BUILD_TYPE})</b>" \
-            "<b>Version:</b> <code>${UTS_RELEASE}</code>" \
-            "<b>Features:</b> <code>BakaSU + SUSFS ${SUSFS_VER} + Droidspaces</code>" \
-            "<b>Perf:</b> <code>${HZ_VAL}Hz | LTO=${LTO_VAL} | BBR+FQ</code>" \
-            "<b>Build Time:</b> <code>$((DIFF / 60))m $((DIFF % 60))s</code>" \
-            "<b>MD5:</b> <code>${MD5}</code>" \
-            "<b>Changelog:</b> <code>${CHANGELOG}</code>")
-          tg_post_file "$ZIP_NAME" "$ZIP_CAPTION"
+          CHANGELOG_MSG=$(printf '%s\n' \
+            "<b>Changelog (${BUILD_DATE})</b>" \
+            "${CHANGELOG}" \
+            "" \
+            "• <b>Kernel:</b> <code>${UTS_RELEASE}</code>" \
+            "• <b>Root/Hide:</b> <code>BakaSU + SUSFS ${SUSFS_VER}</code>" \
+            "• <b>Extras:</b> <code>Droidspaces | ${HZ_VAL}Hz | LTO=${LTO_VAL} | BBR+FQ</code>")
+          tg_post_msg "$CHANGELOG_MSG"
 
-          # Also download and upload latest BakaSU Manager APK (arm64-v8a)
+          # Download and upload latest BakaSU Manager APK (arm64-v8a)
           APK_URL=$(curl -s "https://api.github.com/repos/Baka-SU/BakaSU/releases?per_page=1" | jq -r '.[0].assets[] | select(.name | test("arm64-v8a.*\\.apk$")) | .browser_download_url' | head -n 1)
           if [ -n "$APK_URL" ] && [ "$APK_URL" != "null" ]; then
             APK_NAME=$(basename "$APK_URL")
-            curl -LSs -o "$APK_NAME" "$APK_URL" && \
-              tg_post_file "$APK_NAME" "📱 <b>BakaSU Manager APK</b> (<code>${APK_NAME}</code>)" || true
+            tg_edit_msg "<code>🧑‍💼 Downloading BakaSU manager...</code>"
+            if curl -LSs -o "$APK_NAME" "$APK_URL"; then
+              tg_post_file "$APK_NAME" "BakaSU Manager for this build"
+            fi
           fi
+
+          SUPPORT_MSG=$(printf '%s\n' \
+            "😊 <b>Support the developer ❤️</b>" \
+            "<b>UPI:</b> <code>noescape-viaan@yesfam</code>")
+          tg_post_msg "$SUPPORT_MSG"
 
       - name: Show ccache stats
         if: always()
