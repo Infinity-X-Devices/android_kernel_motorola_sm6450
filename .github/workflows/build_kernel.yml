@@ -91,10 +91,13 @@ jobs:
           ccache -o compiler_check=${{ env.CCACHE_COMPILERCHECK }}
           ccache -o sloppiness=${{ env.CCACHE_SLOPPINESS }}
 
-      - name: Setup Clang Toolchain
+      - name: Setup Clang Toolchain (AOSP GKI)
         run: |
-          mkdir -p "$HOME/toolchain"
-          git clone --depth=1 https://github.com/ZyCromerZ/Clang.git -b main "$HOME/toolchain/clang"
+          CLANG_VER="clang-r547379"
+          mkdir -p "$HOME/toolchain/clang"
+          curl -LSs "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main-kernel/${CLANG_VER}.tar.gz" -o /tmp/clang.tar.gz
+          tar -xzf /tmp/clang.tar.gz -C "$HOME/toolchain/clang"
+          rm -f /tmp/clang.tar.gz
           "$HOME/toolchain/clang/bin/clang" --version | head -n 1
 
       - name: Setup AnyKernel3
